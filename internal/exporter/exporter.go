@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -452,8 +453,32 @@ func (e *Exporter) backfillChunk(ctx context.Context, from, to time.Time) (int, 
 	return written, nil
 }
 
-// parseHistoryTime parses the FoxESS history timestamp format
-// "2024-01-12 10:05:00" which is always in UTC.
+// parseHistoryTime parses FoxESS history timestamps into UTC.
+//
+// The API returns local time followed by a zone abbreviation and numeric
+// offset, e.g. "2026-11-03 11:03:50 AEDT+1100". Only the numeric offset is
+// used: Go's MST layout cannot parse some abbreviations ("GMT+0000" fails).
+// A bare "2024-01-12 10:05:00" with no zone suffix is treated as UTC.
 func parseHistoryTime(s string) (time.Time, error) {
-	return time.ParseInLocation("2006-01-02 15:04:05", s, time.UTC)
+	const layout = "2006-01-02 15:04:05"
+	s = strings.TrimSpace(s)
+	if len(s) < len(layout) {
+		return time.Time{}, fmt.Errorf("parse history time %q: too short", s)
+	}
+
+	local, zone := s[:len(layout)], strings.TrimSpace(s[len(layout):])
+	if zone == "" {
+		return time.ParseInLocation(layout, local, time.UTC)
+	}
+
+	i := strings.LastIndexAny(zone, "+-")
+	if i < 0 {
+		return time.Time{}, fmt.Errorf("parse history time %q: no numeric UTC offset", s)
+	}
+	offset := strings.ReplaceAll(zone[i:], ":", "")
+	t, err := time.Parse(layout+" -0700", local+" "+offset)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parse history time %q: %w", s, err)
+	}
+	return t.UTC(), nil
 }

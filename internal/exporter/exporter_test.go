@@ -850,6 +850,52 @@ func TestExporter_Backfill_UnparseableTimestamp_SkippedGracefully(t *testing.T) 
 	assert.Len(t, backfillPts, 1, "only the valid timestamp should produce a point")
 }
 
+func TestExporter_Backfill_ZonedTimestamp_ParsedWithOffset(t *testing.T) {
+	// Real FoxESS history responses use local time + zone + offset.
+	fox := &mockFoxClient{
+		listDevicesFn: func() ([]foxess.Device, error) {
+			return []foxess.Device{{DeviceSN: "SN001"}}, nil
+		},
+		realTimeFn: func(sns []string, _ []string) ([]foxess.RealQueryResult, error) {
+			return []foxess.RealQueryResult{{DeviceSN: sns[0]}}, nil
+		},
+		historyDataFn: func(sn string, _ []string, _, _ int64) (*foxess.HistoryQueryResult, error) {
+			return &foxess.HistoryQueryResult{
+				DeviceSN: sn,
+				Datas: []foxess.HistoryVar{{
+					Variable: "SoC", Unit: "%",
+					Data: []foxess.HistoryPoint{
+						{Time: "2026-11-03 11:03:50 AEDT+1100", Value: 26},
+						{Time: "2026-07-03 11:03:50 AEST+1000", Value: 50},
+					},
+				}},
+			}, nil
+		},
+	}
+	w := &mockWriter{
+		lastTimestampFn: func(_ context.Context, _ string) (time.Time, error) {
+			return time.Now().Add(-2 * time.Hour), nil
+		},
+	}
+	cfg := backfillConfig(true, 7*24*time.Hour)
+
+	err := runOneCycle(t, cfg, fox, w)
+	assert.True(t, errors.Is(err, context.Canceled))
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	got := map[time.Time]float64{}
+	for _, p := range w.realtimePts {
+		if v, ok := p.Fields["SoC"]; ok && p.Timestamp.Year() == 2026 && p.Timestamp.Before(time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC)) {
+			got[p.Timestamp.UTC()] = v
+		}
+	}
+	assert.Equal(t, map[time.Time]float64{
+		time.Date(2026, 11, 3, 0, 3, 50, 0, time.UTC): 26,
+		time.Date(2026, 7, 3, 1, 3, 50, 0, time.UTC):  50,
+	}, got)
+}
+
 func TestExporter_Backfill_ContextCancelledMidBackfill_StopsCleanly(t *testing.T) {
 	// Make history calls slow so we can cancel mid-backfill.
 	callCount := 0

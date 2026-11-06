@@ -234,7 +234,7 @@ type HistoryVar struct {
 
 type HistoryPoint struct {
 	Value float64 `json:"value"`
-	Time  string  `json:"time"` // UTC RFC3339-ish: "2024-01-12 10:05:00"
+	Time  string  `json:"time"` // local time + zone, e.g. "2026-11-03 11:03:50 AEDT+1100"
 }
 
 // HistoryData fetches historical data for a single device.
